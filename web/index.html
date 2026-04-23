@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kubesql — SQL for Kubernetes</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1f232c;
+    --border: #2a2f3a;
+    --text: #e6e8ec;
+    --muted: #8b92a1;
+    --accent: #6aa0ff;
+    --accent-2: #8dd6a0;
+    --error: #ff7a7a;
+    --ok: #8dd6a0;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  header h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+  }
+  header .meta {
+    color: var(--muted);
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  header .meta #health-dot {
+    display: inline-block;
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #555; margin-right: 6px; vertical-align: 1px;
+  }
+  header .meta.ok #health-dot { background: var(--ok); }
+  header .meta.err #health-dot { background: var(--error); }
+
+  main {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 20px 24px 60px;
+  }
+
+  .editor-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .editor-toolbar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel-2);
+    align-items: center;
+  }
+  .editor-toolbar .preset-group {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .editor-toolbar .preset-group-label {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    margin-right: 2px;
+  }
+  .editor-toolbar .divider {
+    width: 1px;
+    height: 20px;
+    background: var(--border);
+    margin: 0 4px;
+  }
+  .editor-toolbar button.preset {
+    background: transparent;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .editor-toolbar button.preset:hover { border-color: var(--accent); color: var(--accent); }
+  .editor-toolbar button.preset.ddl { border-color: #6a4b9a; color: #c39dff; }
+  .editor-toolbar button.preset.ddl:hover { border-color: #9d7ed6; color: #d6b6ff; }
+  .editor-toolbar button.preset.legacy { opacity: 0.75; }
+
+  textarea#sql {
+    width: 100%;
+    min-height: 120px;
+    padding: 12px 14px;
+    background: var(--panel);
+    color: var(--text);
+    border: 0;
+    outline: none;
+    resize: vertical;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    line-height: 1.55;
+  }
+
+  .run-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--panel-2);
+  }
+  .run-row .hint {
+    color: var(--muted);
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  .run-row .hint kbd {
+    background: #2d313c;
+    border: 1px solid #3a404d;
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  button#run {
+    background: var(--accent);
+    color: #0d1424;
+    border: 0;
+    border-radius: 6px;
+    padding: 8px 16px;
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  button#run:disabled { opacity: 0.6; cursor: not-allowed; }
+
+  .status-bar {
+    margin-top: 14px;
+    min-height: 20px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .status-bar.ok { color: var(--ok); }
+  .status-bar.err { color: var(--error); }
+
+  .result {
+    margin-top: 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: auto;
+    max-height: 60vh;
+  }
+  table.grid {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 13px;
+  }
+  table.grid thead th {
+    position: sticky;
+    top: 0;
+    background: var(--panel-2);
+    text-align: left;
+    padding: 8px 12px;
+    font-weight: 600;
+    color: var(--accent);
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  table.grid tbody td {
+    padding: 7px 12px;
+    border-bottom: 1px solid #1c2029;
+    white-space: nowrap;
+  }
+  table.grid tbody tr:hover td { background: #1a1e27; }
+  .empty {
+    padding: 24px;
+    text-align: center;
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+  .error-box {
+    padding: 14px 16px;
+    color: var(--error);
+    font-family: var(--mono);
+    white-space: pre-wrap;
+  }
+  .ok-box {
+    padding: 14px 16px;
+    color: var(--ok);
+    font-family: var(--mono);
+    white-space: pre-wrap;
+  }
+
+  footer {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 12px 24px 40px;
+    color: var(--muted);
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  footer code { color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <h1>kubesql <span style="color:var(--muted);font-weight:400;">— SQL for Kubernetes</span></h1>
+  <div class="meta" id="meta"><span id="health-dot"></span><span id="health-text">checking…</span> · <span id="endpoint"></span></div>
+</header>
+
+<main>
+  <div class="editor-card">
+    <div class="editor-toolbar" id="presets">
+      <span class="preset-group-label">DDL</span>
+      <button class="preset ddl" data-norun data-sql="CREATE TABLE pods (&#10;  name        STRING FIELD metadata.name,&#10;  namespace   STRING FIELD metadata.namespace,&#10;  labels      MAP    FIELD metadata.labels,&#10;  annotations MAP    FIELD metadata.annotations,&#10;  created_at  TIME   FIELD metadata.creationTimestamp,&#10;  status      STRING FIELD status.phase,&#10;  node        STRING FIELD spec.nodeName,&#10;  pod_ip      STRING FIELD status.podIP&#10;)&#10;SETTINGS (&#10;  resource = 'pods',&#10;  api_version = 'v1',&#10;  namespace_scoped = true&#10;)" title="Register a catalog query table (idempotent)">Register catalog (pods)</button>
+      <button class="preset ddl" data-norun data-sql="CREATE TABLE sql-created-nginx (&#10;  image  STRING VALUE 'nginx:1.25',&#10;  port   INT    VALUE 80,&#10;  env    MAP    VALUE 'ENV=demo',&#10;  cpu    STRING VALUE '100m',&#10;  memory STRING VALUE '128Mi'&#10;)&#10;SETTINGS (&#10;  resource = 'pod',&#10;  namespace = 'default',&#10;  labels = 'app=sql-created-nginx',&#10;  restart_policy = 'Always'&#10;)" title="Creates a real Pod in the cluster — review the SQL, then click Run.">Create real Pod ⚠</button>
+      <span class="divider"></span>
+      <span class="preset-group-label">Catalog</span>
+      <button class="preset" data-sql="SELECT name, namespace, status, node, pod_ip FROM pods WHERE namespace = 'default'">pods in default</button>
+      <button class="preset" data-sql="SELECT name, labels, annotations, status FROM pods WHERE namespace = 'default'">labels &amp; annotations</button>
+      <button class="preset" data-sql="SELECT name, status, namespace FROM pods WHERE status = 'Running'">Running pods</button>
+      <button class="preset" data-sql="SELECT name, status, node FROM pods WHERE namespace = 'kube-system'">kube-system pods</button>
+      <button class="preset" data-sql="SELECT name, status, created_at FROM pods WHERE name = 'demo-nginx'">by name + created_at</button>
+      <button class="preset" data-sql="SELECT * FROM pods WHERE status = 'Pending'">empty result</button>
+      <button class="preset" data-sql="SELECT * FROM pods WHERE foo = 'bar'">unknown column (error)</button>
+      <span class="divider"></span>
+      <span class="preset-group-label">Legacy</span>
+      <button class="preset legacy" data-sql="SELECT * FROM default" title="Old FROM <namespace> syntax, kept to show backward compatibility">FROM default (legacy)</button>
+    </div>
+    <textarea id="sql" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">SELECT name, namespace, status, node, pod_ip FROM pods WHERE namespace = 'default'</textarea>
+    <div class="run-row">
+      <div class="hint">Press <kbd>⌘</kbd>+<kbd>Enter</kbd> (or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>) to run</div>
+      <button id="run">Run query</button>
+    </div>
+  </div>
+
+  <div class="status-bar" id="status"></div>
+  <div class="result" id="result"></div>
+</main>
+
+<footer>
+  Backend: <code id="endpoint-foot"></code> · Supported: <code>CREATE TABLE &lt;t&gt; (col STRING|MAP|TIME FIELD path, …) SETTINGS (…)</code> · <code>SELECT [cols] FROM &lt;table&gt; [WHERE col = 'value']</code>
+</footer>
+
+<script>
+(() => {
+  const DEFAULT_ENDPOINT = (() => {
+    // Same-origin if served from backend; else localhost:18080.
+    const { protocol, hostname } = window.location;
+    if (protocol === 'http:' || protocol === 'https:') {
+      return `${protocol}//${window.location.host}`;
+    }
+    return 'http://127.0.0.1:18080';
+  })();
+  const endpoint = new URLSearchParams(location.search).get('api') || DEFAULT_ENDPOINT;
+
+  const el = {
+    sql: document.getElementById('sql'),
+    run: document.getElementById('run'),
+    status: document.getElementById('status'),
+    result: document.getElementById('result'),
+    health: document.getElementById('health-text'),
+    meta: document.getElementById('meta'),
+    endpoint: document.getElementById('endpoint'),
+    endpointFoot: document.getElementById('endpoint-foot'),
+    presets: document.getElementById('presets'),
+  };
+
+  el.endpoint.textContent = endpoint;
+  el.endpointFoot.textContent = endpoint;
+
+  // Health check.
+  (async () => {
+    try {
+      const r = await fetch(`${endpoint}/healthz`, { method: 'GET' });
+      if (r.ok && (await r.text()).trim() === 'ok') {
+        el.health.textContent = 'backend ok';
+        el.meta.classList.add('ok');
+      } else {
+        el.health.textContent = `backend HTTP ${r.status}`;
+        el.meta.classList.add('err');
+      }
+    } catch (e) {
+      el.health.textContent = `backend unreachable`;
+      el.meta.classList.add('err');
+    }
+  })();
+
+  el.presets.addEventListener('click', (ev) => {
+    const t = ev.target.closest('button.preset');
+    if (!t) return;
+    el.sql.value = t.dataset.sql;
+    el.sql.focus();
+    // DDL presets (marked data-norun) only fill the editor — user must click Run
+    // explicitly. Avoids accidental mutations (e.g. creating a real Pod).
+    if (t.hasAttribute('data-norun')) {
+      setStatus('preset loaded — review the SQL, then click Run', 'ok');
+      return;
+    }
+    run();
+  });
+
+  el.run.addEventListener('click', run);
+  el.sql.addEventListener('keydown', (ev) => {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+      ev.preventDefault();
+      run();
+    }
+  });
+
+  function setStatus(text, kind) {
+    el.status.textContent = text;
+    el.status.classList.remove('ok', 'err');
+    if (kind) el.status.classList.add(kind);
+  }
+
+  function renderEmpty(msg) {
+    el.result.innerHTML = `<div class="empty">${escapeHTML(msg)}</div>`;
+  }
+
+  function renderError(msg) {
+    el.result.innerHTML = `<div class="error-box">${escapeHTML(msg)}</div>`;
+  }
+
+  function renderTable(columns, rows) {
+    const thead = `<thead><tr>${columns.map(c => `<th>${escapeHTML(c)}</th>`).join('')}</tr></thead>`;
+    const tbody = `<tbody>${rows.map(row => `<tr>${row.map(v => `<td>${escapeHTML(v ?? '')}</td>`).join('')}</tr>`).join('')}</tbody>`;
+    el.result.innerHTML = `<table class="grid">${thead}${tbody}</table>`;
+  }
+
+  function escapeHTML(s) {
+    return String(s)
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  }
+
+  async function run() {
+    const sql = el.sql.value.trim();
+    if (!sql) {
+      setStatus('enter a SQL statement', 'err');
+      return;
+    }
+    el.run.disabled = true;
+    setStatus('running…');
+    const t0 = performance.now();
+    try {
+      const r = await fetch(`${endpoint}/query`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sql }),
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      let body;
+      try {
+        body = await r.json();
+      } catch {
+        setStatus(`HTTP ${r.status} · invalid JSON response (${elapsed} ms)`, 'err');
+        renderError(`unexpected response from ${endpoint}/query`);
+        return;
+      }
+      if (body.error) {
+        setStatus(`HTTP ${r.status} · error (${elapsed} ms)`, 'err');
+        renderError(body.error);
+        return;
+      }
+      const cols = body.columns || [];
+      const rows = body.rows || [];
+      const isDDL = /^\s*create\s+table\b/i.test(sql);
+      if (!cols.length && !rows.length) {
+        el.result.innerHTML = '<div class="ok-box">OK</div>';
+      } else if (!rows.length) {
+        el.result.innerHTML = '';
+        renderTable(cols, []);
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'no rows';
+        el.result.appendChild(empty);
+      } else {
+        renderTable(cols, rows);
+      }
+      let statusMsg;
+      if (isDDL) {
+        const verb = rows[0]?.[0];
+        if (verb === 'created') {
+          statusMsg = `pod created · ${elapsed} ms`;
+        } else if (verb === 'registered') {
+          statusMsg = `catalog table registered · ${elapsed} ms`;
+        } else {
+          statusMsg = `DDL OK · ${elapsed} ms`;
+        }
+      } else {
+        statusMsg = `${rows.length} row${rows.length === 1 ? '' : 's'} · ${elapsed} ms`;
+      }
+      setStatus(statusMsg, 'ok');
+    } catch (e) {
+      const elapsed = Math.round(performance.now() - t0);
+      setStatus(`network error (${elapsed} ms): ${e.message}`, 'err');
+      renderError(`${e.message}\n\nIf this is CORS, either serve this page from ${endpoint} or add Access-Control-Allow-Origin: * on the backend.`);
+    } finally {
+      el.run.disabled = false;
+    }
+  }
+
+  // Auto-run the default query on load.
+  window.addEventListener('load', () => run());
+})();
+</script>
+</body>
+</html>
