@@ -2,6 +2,7 @@ package sql
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -10,11 +11,15 @@ import (
 //
 // Supported grammar:
 //
-//	SELECT ( "*" | identList ) FROM identifier [ WHERE comparison ]
-//	comparison ::= identifier "=" string
+//	SELECT ( "*" | identList ) FROM identifier [ WHERE comparison { AND comparison } ] [ ORDER BY orderList ] [ LIMIT number ]
+//	comparison ::= columnRef "=" string
+//	columnRef ::= identifier | identifier "[" string "]"
 //	CREATE TABLE identifier "(" columnDefList ")" SETTINGS "(" settingList ")"
+//	CREATE POD identifier "(" columnDefList ")" [ SETTINGS "(" settingList ")" ]
 //	columnDef ::= identifier type (FIELD dottedPath | VALUE literal)
 //	setting ::= identifier "=" (string | identifier)
+//	SHOW TABLES
+//	DESCRIBE identifier
 //
 // Identifiers are either bare ([A-Za-z_][A-Za-z0-9_-]*) or double-quoted.
 // Bare identifiers may contain '-' so namespace names like kube-system work
@@ -94,9 +99,13 @@ func (p *parser) parseStmt() (Statement, error) {
 	case p.matchKeyword("SELECT"):
 		return p.parseSelect()
 	case p.matchKeyword("CREATE"):
-		return p.parseCreateTable()
+		return p.parseCreate()
+	case p.matchKeyword("SHOW"):
+		return p.parseShowTables()
+	case p.matchKeyword("DESCRIBE"):
+		return p.parseDescribeTable()
 	default:
-		return nil, fmt.Errorf("expected SELECT or CREATE, got %q", p.peek().val)
+		return nil, fmt.Errorf("expected SELECT, CREATE, SHOW, or DESCRIBE, got %q", p.peek().val)
 	}
 }
 
@@ -133,20 +142,60 @@ func (p *parser) parseSelect() (*SelectStmt, error) {
 	}
 	stmt.Where = where
 
+	orderBy, err := p.tryParseOrderBy()
+	if err != nil {
+		return nil, err
+	}
+	stmt.OrderBy = orderBy
+
+	limit, err := p.tryParseLimit()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Limit = limit
+
 	return stmt, nil
 }
 
-func (p *parser) parseCreateTable() (*CreateTableStmt, error) {
+func (p *parser) parseShowTables() (*ShowTablesStmt, error) {
+	if err := p.expectKeyword("SHOW"); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("TABLES"); err != nil {
+		return nil, err
+	}
+	return &ShowTablesStmt{}, nil
+}
+
+func (p *parser) parseDescribeTable() (*DescribeTableStmt, error) {
+	if err := p.expectKeyword("DESCRIBE"); err != nil {
+		return nil, err
+	}
+	name, err := p.parseIdentOrQuoted()
+	if err != nil {
+		return nil, fmt.Errorf("expected table name after DESCRIBE: %w", err)
+	}
+	return &DescribeTableStmt{Name: name}, nil
+}
+
+func (p *parser) parseCreate() (*CreateTableStmt, error) {
 	if err := p.expectKeyword("CREATE"); err != nil {
 		return nil, err
 	}
-	if err := p.expectKeyword("TABLE"); err != nil {
-		return nil, err
+	switch {
+	case p.tryConsumeKeyword("TABLE"):
+		return p.parseCreateTableBody("", false)
+	case p.tryConsumeKeyword("POD"):
+		return p.parseCreateTableBody("pod", true)
+	default:
+		return nil, fmt.Errorf("expected TABLE or POD after CREATE, got %q", p.peek().val)
 	}
+}
 
+func (p *parser) parseCreateTableBody(forcedResource string, settingsOptional bool) (*CreateTableStmt, error) {
 	name, err := p.parseIdentOrQuoted()
 	if err != nil {
-		return nil, fmt.Errorf("expected table name after CREATE TABLE: %w", err)
+		return nil, fmt.Errorf("expected name after CREATE: %w", err)
 	}
 	if err := p.expectToken(tokLParen, "("); err != nil {
 		return nil, err
@@ -173,18 +222,23 @@ func (p *parser) parseCreateTable() (*CreateTableStmt, error) {
 	if err := p.expectToken(tokRParen, ")"); err != nil {
 		return nil, err
 	}
-	if err := p.expectKeyword("SETTINGS"); err != nil {
-		return nil, err
+	settings := map[string]string{}
+	if p.tryConsumeKeyword("SETTINGS") {
+		if err := p.expectToken(tokLParen, "("); err != nil {
+			return nil, err
+		}
+		settings, err = p.parseSettings()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectToken(tokRParen, ")"); err != nil {
+			return nil, err
+		}
+	} else if !settingsOptional {
+		return nil, fmt.Errorf("expected SETTINGS")
 	}
-	if err := p.expectToken(tokLParen, "("); err != nil {
-		return nil, err
-	}
-	settings, err := p.parseSettings()
-	if err != nil {
-		return nil, err
-	}
-	if err := p.expectToken(tokRParen, ")"); err != nil {
-		return nil, err
+	if forcedResource != "" {
+		settings["resource"] = forcedResource
 	}
 
 	return &CreateTableStmt{
@@ -317,15 +371,33 @@ func (p *parser) tryParseWhere() (Expr, error) {
 	if !p.tryConsumeKeyword("WHERE") {
 		return nil, nil
 	}
-	return p.parseComparison()
+	return p.parseWhereExpr()
+}
+
+func (p *parser) parseWhereExpr() (Expr, error) {
+	first, err := p.parseComparison()
+	if err != nil {
+		return nil, err
+	}
+	terms := []Expr{first}
+	for p.tryConsumeKeyword("AND") {
+		next, err := p.parseComparison()
+		if err != nil {
+			return nil, err
+		}
+		terms = append(terms, next)
+	}
+	if len(terms) == 1 {
+		return terms[0], nil
+	}
+	return &AndExpr{Terms: terms}, nil
 }
 
 // parseComparison parses a single `<ident> = '<string>'` predicate.
-// Extending to !=/</>/AND/OR is a matter of growing this function.
 func (p *parser) parseComparison() (Expr, error) {
-	lhsTok := p.next()
-	if lhsTok.typ != tokIdent && lhsTok.typ != tokQuoted {
-		return nil, fmt.Errorf("expected column name in WHERE, got %q", lhsTok.val)
+	lhsName, err := p.parseColumnRef()
+	if err != nil {
+		return nil, err
 	}
 
 	opTok := p.next()
@@ -340,9 +412,73 @@ func (p *parser) parseComparison() (Expr, error) {
 
 	return &BinaryExpr{
 		Op: OpEq,
-		L:  &ColumnRef{Name: lhsTok.val},
+		L:  &ColumnRef{Name: lhsName},
 		R:  &StringLit{Value: rhsTok.val},
 	}, nil
+}
+
+func (p *parser) parseColumnRef() (string, error) {
+	base, err := p.parseIdentOrQuoted()
+	if err != nil {
+		return "", fmt.Errorf("expected column name in WHERE: %w", err)
+	}
+	if p.peek().typ != tokLBracket {
+		return base, nil
+	}
+	p.next()
+	key := p.next()
+	if key.typ != tokString && key.typ != tokQuoted && key.typ != tokIdent {
+		return "", fmt.Errorf("expected string key inside brackets, got %q", key.val)
+	}
+	if err := p.expectToken(tokRBracket, "]"); err != nil {
+		return "", err
+	}
+	return base + "." + key.val, nil
+}
+
+func (p *parser) tryParseOrderBy() ([]OrderItem, error) {
+	if !p.tryConsumeKeyword("ORDER") {
+		return nil, nil
+	}
+	if err := p.expectKeyword("BY"); err != nil {
+		return nil, err
+	}
+
+	var items []OrderItem
+	for {
+		name, err := p.parseIdentOrQuoted()
+		if err != nil {
+			return nil, fmt.Errorf("expected column name in ORDER BY: %w", err)
+		}
+		item := OrderItem{Column: name}
+		switch {
+		case p.tryConsumeKeyword("DESC"):
+			item.Desc = true
+		case p.tryConsumeKeyword("ASC"):
+			item.Desc = false
+		}
+		items = append(items, item)
+		if p.peek().typ != tokComma {
+			break
+		}
+		p.next()
+	}
+	return items, nil
+}
+
+func (p *parser) tryParseLimit() (*int, error) {
+	if !p.tryConsumeKeyword("LIMIT") {
+		return nil, nil
+	}
+	tok := p.next()
+	if tok.typ != tokNumber {
+		return nil, fmt.Errorf("expected numeric LIMIT, got %q", tok.val)
+	}
+	value, err := strconv.Atoi(tok.val)
+	if err != nil {
+		return nil, fmt.Errorf("invalid LIMIT %q: %w", tok.val, err)
+	}
+	return &value, nil
 }
 
 // --- tokenizer ---
@@ -361,6 +497,8 @@ const (
 	tokDot
 	tokLParen
 	tokRParen
+	tokLBracket
+	tokRBracket
 	tokSemicolon
 )
 
@@ -395,6 +533,12 @@ func tokenize(s string) ([]token, error) {
 			i++
 		case c == ')':
 			out = append(out, token{tokRParen, ")"})
+			i++
+		case c == '[':
+			out = append(out, token{tokLBracket, "["})
+			i++
+		case c == ']':
+			out = append(out, token{tokRBracket, "]"})
 			i++
 		case c == ';':
 			out = append(out, token{tokSemicolon, ";"})

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -13,6 +14,7 @@ import (
 type Catalog struct {
 	mu     sync.RWMutex
 	tables map[string]TableSpec
+	alias  map[string]string
 }
 
 // TableSpec describes one SQL table backed by a Kubernetes resource.
@@ -21,7 +23,16 @@ type TableSpec struct {
 	Resource        string
 	APIVersion      string
 	NamespaceScoped bool
+	Pushdown        PushdownSpec
 	Columns         []ColumnSpec
+}
+
+// PushdownSpec declares which SQL filters can be lowered into backend-native
+// list constraints instead of always being evaluated as residual predicates.
+type PushdownSpec struct {
+	NamespaceColumn string
+	FieldSelectors  map[string]string
+	LabelSelector   []string
 }
 
 // ColumnSpec maps one SQL column to a Kubernetes object field path.
@@ -33,9 +44,16 @@ type ColumnSpec struct {
 
 // New returns a catalog preloaded with kubesql built-in tables.
 func New() *Catalog {
-	c := &Catalog{tables: make(map[string]TableSpec)}
+	c := &Catalog{
+		tables: make(map[string]TableSpec),
+		alias:  make(map[string]string),
+	}
 	_ = c.Register(BuiltinPods())
-	_ = c.Register(BuiltinPodsAlias())
+	_ = c.RegisterAlias("pod", "pods")
+	_ = c.Register(BuiltinDeployments())
+	_ = c.Register(BuiltinServices())
+	_ = c.Register(BuiltinNodes())
+	_ = c.Register(BuiltinEvents())
 	return c
 }
 
@@ -71,6 +89,19 @@ func (c *Catalog) Register(spec TableSpec) error {
 	return nil
 }
 
+// RegisterAlias adds a non-discoverable alias that resolves to an existing or
+// future canonical table. Aliases are accepted by Resolve but never returned by
+// List, which keeps SHOW TABLES / DESCRIBE centered on formal table names.
+func (c *Catalog) RegisterAlias(alias, target string) error {
+	if normalize(alias) == "" || normalize(target) == "" {
+		return fmt.Errorf("alias and target are required")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.alias[normalize(alias)] = normalize(target)
+	return nil
+}
+
 // RegisterCreate registers a table from a parsed CREATE TABLE statement.
 func (c *Catalog) RegisterCreate(stmt *sql.CreateTableStmt) (*TableSpec, error) {
 	spec := TableSpec{
@@ -100,11 +131,32 @@ func (c *Catalog) RegisterCreate(stmt *sql.CreateTableStmt) (*TableSpec, error) 
 func (c *Catalog) Resolve(name string) (TableSpec, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	spec, ok := c.tables[normalize(name)]
+	key := normalize(name)
+	spec, ok := c.tables[key]
 	if !ok {
-		return TableSpec{}, false
+		if target, aliasOK := c.alias[key]; aliasOK {
+			spec, ok = c.tables[target]
+		}
+		if !ok {
+			return TableSpec{}, false
+		}
 	}
 	return cloneSpec(spec), true
+}
+
+// List returns all registered tables sorted by name.
+func (c *Catalog) List() []TableSpec {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	out := make([]TableSpec, 0, len(c.tables))
+	for _, spec := range c.tables {
+		out = append(out, cloneSpec(spec))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
 }
 
 func (t TableSpec) Column(name string) (ColumnSpec, bool) {
@@ -134,6 +186,15 @@ func normalize(name string) string {
 
 func cloneSpec(spec TableSpec) TableSpec {
 	out := spec
+	if len(spec.Pushdown.FieldSelectors) > 0 {
+		out.Pushdown.FieldSelectors = make(map[string]string, len(spec.Pushdown.FieldSelectors))
+		for key, value := range spec.Pushdown.FieldSelectors {
+			out.Pushdown.FieldSelectors[key] = value
+		}
+	}
+	if len(spec.Pushdown.LabelSelector) > 0 {
+		out.Pushdown.LabelSelector = append([]string(nil), spec.Pushdown.LabelSelector...)
+	}
 	out.Columns = make([]ColumnSpec, len(spec.Columns))
 	for i, col := range spec.Columns {
 		out.Columns[i] = ColumnSpec{

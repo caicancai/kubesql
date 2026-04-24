@@ -22,14 +22,14 @@ func New(exec *k8s.Executor) *Server {
 }
 
 // Router returns the wired-up HTTP handler.
-// Static files under ./web/ are served at "/" so the single binary also hosts
-// the demo UI; API routes ("/healthz", "/query") take precedence via ServeMux
-// longest-prefix matching.
+// Static files under ./web/dist/ (produced by `cd web && npm run build`) are
+// served at "/" so the single binary also hosts the demo UI; API routes
+// ("/healthz", "/query") take precedence via ServeMux longest-prefix matching.
 func (s *Server) Router() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/query", s.handleQuery)
-	mux.Handle("/", http.FileServer(http.Dir("web")))
+	mux.Handle("/", http.FileServer(http.Dir("web/dist")))
 	return logMiddleware(mux)
 }
 
