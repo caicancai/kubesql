@@ -14,9 +14,11 @@ type Statement interface {
 // The AST is kept intentionally general so we can extend to
 // ORDER BY / LIMIT / richer predicates without reshuffling callers.
 type SelectStmt struct {
-	Columns []string // nil means "*"
-	From    string   // catalog table name, falling back to namespace name
-	Where   Expr     // nil means no WHERE clause
+	Columns []string    // nil means "*"
+	From    string      // catalog table name, falling back to namespace name
+	Where   Expr        // nil means no WHERE clause
+	OrderBy []OrderItem // empty means no ORDER BY
+	Limit   *int        // nil means no LIMIT
 }
 
 // IsStar returns true when the SELECT list is "*".
@@ -32,6 +34,20 @@ type CreateTableStmt struct {
 	Settings map[string]string
 }
 
+// ShowTablesStmt lists registered SQL tables.
+type ShowTablesStmt struct{}
+
+// DescribeTableStmt returns schema information for one table.
+type DescribeTableStmt struct {
+	Name string
+}
+
+// OrderItem describes one ORDER BY entry.
+type OrderItem struct {
+	Column string
+	Desc   bool
+}
+
 // ColumnDef maps one SQL column to a Kubernetes object field path.
 type ColumnDef struct {
 	Name      string
@@ -42,6 +58,8 @@ type ColumnDef struct {
 
 func (*SelectStmt) statementNode()      {}
 func (*CreateTableStmt) statementNode() {}
+func (*ShowTablesStmt) statementNode()  {}
+func (*DescribeTableStmt) statementNode() {}
 
 // Expr is any boolean/scalar expression appearing in WHERE.
 // Kept small on purpose — extend by adding new node types
@@ -76,6 +94,12 @@ type BinaryExpr struct {
 	R  Expr
 }
 
+// AndExpr is a conjunction over one or more predicates.
+type AndExpr struct {
+	Terms []Expr
+}
+
 func (*ColumnRef) exprNode()  {}
 func (*StringLit) exprNode()  {}
 func (*BinaryExpr) exprNode() {}
+func (*AndExpr) exprNode()    {}

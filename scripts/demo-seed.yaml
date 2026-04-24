@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: demo-nginx
+  namespace: default
+  labels:
+    app: demo-nginx
+    owner: kubesql
+spec:
+  restartPolicy: Never
+  containers:
+    - name: demo-nginx
+      image: nginx:alpine
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: k3s-test
+  namespace: default
+  labels:
+    app: k3s-test
+    owner: kubesql
+spec:
+  restartPolicy: Never
+  containers:
+    - name: k3s-test
+      image: nginx:alpine

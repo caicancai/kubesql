@@ -33,13 +33,13 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `kubesql — query Kubernetes pods with SQL
+	fmt.Fprint(os.Stderr, `kubesql — query Kubernetes resources with SQL
 
 Usage:
   kubesql server [--addr :8080]
       Start the query server backed by the current kubeconfig.
 
-  kubesql query "SELECT * FROM <namespace>" [--server http://localhost:8080]
+  kubesql query "SELECT * FROM pods" [--server http://localhost:8080]
       Send a query to a running server and print the result.
 
 `)
@@ -88,7 +88,7 @@ func runQuery(args []string) {
 	_ = fs.Parse(reorderFlags(args))
 
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, `usage: kubesql query [--server URL] "SELECT * FROM <namespace>"`)
+		fmt.Fprintln(os.Stderr, `usage: kubesql query [--server URL] "SELECT * FROM pods"`)
 		os.Exit(2)
 	}
 

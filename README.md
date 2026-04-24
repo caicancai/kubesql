@@ -1,16 +1,16 @@
 # kubesql
 
-`kubesql` is a small demo SQL engine for Kubernetes.
+`kubesql` is a small SQL-like query layer for Kubernetes.
 
-It exposes Kubernetes Pods as SQL-readable tables, and it also demonstrates a
-DDL-style workflow for creating a real Pod from SQL.
+It exposes a small set of Kubernetes resources as SQL-readable tables, and it
+also demonstrates a DDL-style workflow for creating a real Pod from SQL.
 
 The project intentionally keeps the SQL surface small so the architecture is
 easy to understand:
 
 - parse SQL into a small AST;
 - resolve SQL tables through an in-memory catalog;
-- execute Pod reads through `client-go`;
+- execute Kubernetes resource reads through `client-go`;
 - optionally create a real Pod through `CREATE TABLE ... SETTINGS (resource = 'pod')`;
 - render results through a CLI or a lightweight web UI.
 
@@ -22,6 +22,15 @@ easy to understand:
   SELECT name, namespace, status, node, pod_ip
   FROM pods
   WHERE namespace = 'default'
+  ORDER BY name
+  LIMIT 20
+  ```
+
+- Inspect the catalog:
+
+  ```sql
+  SHOW TABLES;
+  DESCRIBE pods;
   ```
 
 - Register a catalog table with `FIELD` mappings:
@@ -47,7 +56,7 @@ easy to understand:
 - Create a real Kubernetes Pod with SQL DDL:
 
   ```sql
-  CREATE TABLE sql-created-nginx (
+  CREATE POD sql-created-nginx (
     image  STRING VALUE 'nginx:1.25',
     port   INT    VALUE 80,
     env    MAP    VALUE 'ENV=demo',
@@ -55,7 +64,6 @@ easy to understand:
     memory STRING VALUE '128Mi'
   )
   SETTINGS (
-    resource = 'pod',
     namespace = 'default',
     labels = 'app=sql-created-nginx',
     restart_policy = 'Always'
@@ -132,14 +140,18 @@ Supported shape:
 ```sql
 SELECT (* | column_list)
 FROM table_or_namespace
-[WHERE column = 'string']
+[WHERE column = 'string' [AND column = 'string' ...]]
+[ORDER BY column [ASC|DESC] [, ...]]
+[LIMIT n]
 ```
 
 Examples:
 
 ```sql
 SELECT * FROM pods WHERE namespace = 'default';
-SELECT name, status FROM pods WHERE status = 'Running';
+SELECT name, status FROM pods WHERE namespace = 'default' AND status = 'Running';
+SELECT name FROM pods WHERE labels['app'] = 'demo-nginx';
+SELECT name, replicas FROM deployments WHERE namespace = 'default' ORDER BY replicas DESC LIMIT 10;
 SELECT name, status FROM default WHERE status = 'Running';
 ```
 
@@ -147,8 +159,35 @@ SELECT name, status FROM default WHERE status = 'Running';
 that treats `default` as a Kubernetes namespace and lists Pods in that
 namespace.
 
-Only one equality predicate is supported today. The right-hand side must be a
-single-quoted string.
+Only equality predicates are supported today. The right-hand side must be a
+single-quoted string. Multiple predicates can be combined with `AND`.
+
+For the built-in `pod` / `pods` tables, `namespace`, `name`, `status`, `node`,
+and `labels['key']` predicates are partially pushed down into Kubernetes-native
+list constraints before residual filtering is applied in-process.
+
+Built-in tables in the v1.0 slice:
+
+- `pod` / `pods`
+- `deployments`
+- `services`
+- `nodes`
+- `events`
+
+### Catalog Introspection
+
+List tables:
+
+```sql
+SHOW TABLES;
+```
+
+Describe a table:
+
+```sql
+DESCRIBE pods;
+DESCRIBE deployments;
+```
 
 ### Catalog DDL: `resource = 'pods'`
 
@@ -186,13 +225,13 @@ SELECT name, status FROM pods_v2 WHERE namespace = 'default';
 The catalog is in memory. Custom table registrations are lost when the server
 restarts.
 
-### Pod Creation DDL: `resource = 'pod'`
+### Pod Creation DDL: `CREATE POD`
 
-`CREATE TABLE ... SETTINGS (resource = 'pod')` creates a real Kubernetes Pod.
+`CREATE POD ...` creates a real Kubernetes Pod.
 
 In this mode:
 
-- the table name is the Pod name (`metadata.name`);
+- the statement name is the Pod name (`metadata.name`);
 - `namespace` in `SETTINGS` controls `metadata.namespace`;
 - `labels` and `annotations` in `SETTINGS` populate metadata;
 - columns with `VALUE` populate the first container spec.
@@ -200,7 +239,7 @@ In this mode:
 Example:
 
 ```sql
-CREATE TABLE sql-created-nginx (
+CREATE POD sql-created-nginx (
   image  STRING VALUE 'nginx:1.25',
   port   INT    VALUE 80,
   env    MAP    VALUE 'ENV=demo',
@@ -208,7 +247,6 @@ CREATE TABLE sql-created-nginx (
   memory STRING VALUE '128Mi'
 )
 SETTINGS (
-  resource = 'pod',
   namespace = 'default',
   labels = 'app=sql-created-nginx',
   restart_policy = 'Always'
@@ -280,8 +318,8 @@ Error response:
 .
 ├── main.go                  # CLI entrypoint: server/query commands
 ├── internal/sql             # SQL AST and handwritten parser
-├── internal/catalog         # In-memory catalog and built-in Pod table
-├── internal/k8s             # Kubernetes executor and Pod projection/create logic
+├── internal/catalog         # In-memory catalog and built-in resource tables
+├── internal/k8s             # Kubernetes executor and resource projection/create logic
 ├── internal/server          # HTTP API and static web UI routing
 ├── internal/client          # CLI HTTP client
 ├── internal/output          # CLI table renderer
@@ -316,9 +354,8 @@ go build -o bin/kubesql .
 
 ## Current Limitations
 
-- Only `SELECT`, `CREATE TABLE`, and a tiny expression subset are supported.
-- `WHERE` supports only one equality predicate: `column = 'string'`.
-- No `AND`, `OR`, `IN`, `LIKE`, `ORDER BY`, `LIMIT`, joins, or subqueries yet.
+- No joins, aggregations, subqueries, `OR`, `IN`, or `LIKE` yet.
+- `WHERE` supports equality predicates only: `column = 'string'`, optionally chained with `AND`.
 - `labels` and `annotations` are rendered as sorted `k=v,k2=v2` strings, not as
   structured SQL map values.
 - Catalog registrations are in memory and are not persisted.
@@ -328,8 +365,8 @@ go build -o bin/kubesql .
 - No `DROP TABLE`, `DELETE`, `ALTER`, or update semantics are implemented.
 
 These limits are deliberate for the demo. The code is structured so future
-work can add richer predicates, selector pushdown, persistent catalog storage,
-and more Kubernetes resource types.
+work can add label-selector pushdown, persistent catalog storage, more
+Kubernetes resource types, and multi-context support.
 
 ## References
 
